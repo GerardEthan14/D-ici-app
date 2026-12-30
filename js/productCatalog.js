@@ -1,6 +1,6 @@
 import { $, esc, fmtD } from "./utils.js";
 import { SHARED, app } from "./state.js";
-import { fbPush, fbSet } from "./firebase.js";
+import { fbPush, fbUpdate, fbTransaction, productsReady } from "./firebase.js";
 import { dlcStatus } from "./dlc.js";
 
 const SUPPLIER_FIELD_MAP = {
@@ -14,21 +14,18 @@ const BARCODE_FIELD_MAP = {
   "si-name": "si-barcode",
 };
 
-export function saveProductToCatalog(name, supplier, barcode, extra = {}) {
+// Champs renseignés dans `fields` mais vides sur la fiche (ne jamais écraser une saisie manuelle).
+function missingFields(p, fields) {
+  return Object.fromEntries(Object.entries(fields).filter(([k, v]) => v && !p[k]));
+}
+
+export async function saveProductToCatalog(name, supplier, barcode, extra = {}) {
   if (!name || !app.firebaseMode) return;
-  const existing = SHARED.products.find(
-    (p) => p.name.toLowerCase() === name.toLowerCase()
-  );
+  await productsReady;
+  const existing = findProduct(name, barcode);
   if (existing) {
-    // On complète seulement les champs manquants (ne pas écraser une saisie manuelle).
-    const patch = {};
-    if (supplier && !existing.supplier) patch.supplier = supplier;
-    if (barcode && !existing.barcode) patch.barcode = barcode;
-    if (extra.emplacementStock && !existing.emplacementStock) patch.emplacementStock = extra.emplacementStock;
-    if (extra.emplacementRayon && !existing.emplacementRayon) patch.emplacementRayon = extra.emplacementRayon;
-    if (Object.keys(patch).length) {
-      fbSet(`products/${existing.id}`, { ...existing, ...patch });
-    }
+    const patch = missingFields(existing, { supplier, barcode, ...extra });
+    if (Object.keys(patch).length) fbUpdate(`products/${existing.id}`, patch);
     return;
   }
   fbPush("products", {
@@ -66,7 +63,7 @@ export function findProduct(name, barcode) {
     if (byBc) return byBc;
   }
   const nk = normName(name);
-  return SHARED.products.find((p) => normName(p.name) === nk) || null;
+  return (nk && SHARED.products.find((p) => normName(p.name) === nk)) || null;
 }
 
 // DLC d'un produit sous forme de tableau [{date, qty}] (compat champ unique).
@@ -76,54 +73,55 @@ export function productDlcs(p) {
   return [];
 }
 
-// Écrit les DLC (tableau) et nettoie l'ancien champ unique.
-function writeProductDlcs(p, dlcs, extraPatch = {}) {
-  dlcs = dlcs
-    .filter((d) => d && d.date)
-    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
-  const clean = { ...p, ...extraPatch, dlcs };
-  delete clean.dlc;
-  delete clean.dlcQty;
-  fbSet(`products/${p.id}`, clean);
+// Modifie la liste de DLC à partir de la version du serveur, et nettoie l'ancien champ unique.
+function editProductDlcs(id, edit, patch = {}) {
+  return fbTransaction(`products/${id}`, (p) => {
+    if (!p) return p;
+    const { dlc, dlcQty, ...rest } = p;
+    const dlcs = edit(productDlcs(p)).sort((a, b) => a.date.localeCompare(b.date));
+    return { ...rest, ...patch, dlcs };
+  });
 }
 
 // Crée/met à jour un produit en AJOUTANT une DLC (plusieurs possibles).
-export function upsertProductDlc(name, supplier, barcode, date, qty, emplacement) {
+export async function upsertProductDlc(name, supplier, barcode, date, qty) {
   if (!name || !app.firebaseMode) return;
+  await productsReady;
   const p = findProduct(name, barcode);
+  const added = { date, qty: qty || "" };
   if (p) {
-    const dlcs = productDlcs(p);
-    if (!dlcs.some((d) => d.date === date)) dlcs.push({ date, qty: qty || "" });
-    const extra = {};
-    if (supplier && !p.supplier) extra.supplier = supplier;
-    if (barcode && !p.barcode) extra.barcode = barcode;
-    if (emplacement && !p.emplacementStock) extra.emplacementStock = emplacement;
-    writeProductDlcs(p, dlcs, extra);
+    editProductDlcs(
+      p.id,
+      (list) => (list.some((d) => d.date === date) ? list : [...list, added]),
+      missingFields(p, { supplier, barcode })
+    );
   } else {
     fbPush("products", {
       name,
       supplier: supplier || "",
       barcode: barcode || "",
-      emplacementStock: emplacement || "",
+      emplacementStock: "",
       emplacementRayon: "",
       category: "",
-      dlcs: [{ date, qty: qty || "" }],
+      dlcs: [added],
     });
   }
 }
 
 // Enlève UNE DLC (date précise) d'un produit — produit "traité" pour ce lot.
 export function removeProductDlc(id, date) {
-  const p = SHARED.products.find((x) => x.id === id);
-  if (!p) return;
-  writeProductDlcs(p, productDlcs(p).filter((d) => d.date !== date));
+  editProductDlcs(id, (list) => list.filter((d) => d.date !== date));
 }
 
-// Remplace toutes les DLC d'un produit (utilisé par la fiche produit).
-export function setProductDlcs(id, dlcs) {
-  const p = SHARED.products.find((x) => x.id === id);
-  if (!p) return;
-  writeProductDlcs(p, dlcs);
+// Applique ce que la fiche a changé entre `before` et `after`, sans toucher aux DLC
+// ajoutées ou traitées par un collègue entre-temps.
+export function mergeProductDlcs(id, before, after) {
+  const same = (a, b) => a.date === b.date && String(a.qty || "") === String(b.qty || "");
+  const changed = after.filter((a) => !before.some((b) => same(a, b)));
+  const gone = before.filter((b) => !after.some((a) => a.date === b.date));
+  if (!changed.length && !gone.length) return;
+  const touched = new Set([...changed, ...gone].map((d) => d.date));
+  editProductDlcs(id, (list) => [...list.filter((d) => !touched.has(d.date)), ...changed]);
 }
 
 // Import d'un produit depuis Excel : crée ou met à jour (par code-barres/nom)
@@ -135,9 +133,9 @@ export function importProduct(row) {
     const patch = {};
     if (row.name && row.name !== p.name) patch.name = row.name;
     if (row.barcode && (row.barcode || "").trim() && !(p.barcode || "").trim()) patch.barcode = row.barcode.trim();
-    if (row.supplier) patch.supplier = row.supplier;
-    if (row.category) patch.category = row.category;
-    if (Object.keys(patch).length) fbSet(`products/${p.id}`, { ...p, ...patch });
+    if (row.supplier && row.supplier !== p.supplier) patch.supplier = row.supplier;
+    if (row.category && row.category !== p.category) patch.category = row.category;
+    if (Object.keys(patch).length) fbUpdate(`products/${p.id}`, patch);
     return "update";
   }
   fbPush("products", {

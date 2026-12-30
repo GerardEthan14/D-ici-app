@@ -2,7 +2,7 @@ import { $, esc, toast } from "./utils.js";
 import { SHARED } from "./state.js";
 import { CATEGORIES } from "./config.js";
 import { importProduct } from "./productCatalog.js";
-import { fbRemove } from "./firebase.js";
+import { fbRemove, productsReady } from "./firebase.js";
 import { openModal } from "./modals.js";
 import { render } from "./bus.js";
 
@@ -131,6 +131,7 @@ async function runImport() {
   const catMap = {};
   document.querySelectorAll(".imp-map-sel").forEach((s) => (catMap[s.dataset.fam] = s.value));
 
+  await productsReady;
   let create = 0, update = 0, skip = 0;
   rows.forEach((r) => {
     const name = String(r[colName] ?? "").trim();

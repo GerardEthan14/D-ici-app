@@ -1,9 +1,9 @@
 import { $, esc, fmtD, toast } from "./utils.js";
-import { SHARED, LOCAL, app, saveLocal } from "./state.js";
-import { fbSet, fbRemove, sp } from "./firebase.js";
+import { SHARED, LOCAL, saveLocal } from "./state.js";
+import { fbSet } from "./firebase.js";
 import { gainXP, checkBadges } from "./rpg.js";
 import { closeModal, openModal } from "./modals.js";
-import { upsertProductDlc, removeProductDlc, productDlcs, normName } from "./productCatalog.js";
+import { upsertProductDlc, removeProductDlc, productDlcs } from "./productCatalog.js";
 import { render } from "./bus.js";
 
 /* ── DLC status helper (used across modules) ────────── */
@@ -13,7 +13,7 @@ export function dlcStatus(d) {
   td.setHours(0, 0, 0, 0);
   const dd = new Date(d);
   dd.setHours(0, 0, 0, 0);
-  const diff = Math.floor((dd - td) / 86400000);
+  const diff = Math.round((dd - td) / 86400000);
   if (diff < 0) return { label: "PÉRIMÉ", cls: "dlc-expired", days: diff, zone: "expired" };
   if (diff <= 7) return { label: diff + "j", cls: "dlc-critical", days: diff, zone: "critical" };
   if (diff <= 30) return { label: diff + "j", cls: "dlc-urgent", days: diff, zone: "urgent" };
@@ -248,7 +248,7 @@ export async function addDlc() {
     return;
   }
   const barcode = $("dlc-barcode").value.trim();
-  upsertProductDlc(name, sup, barcode, date, $("dlc-qty").value.trim(), "");
+  upsertProductDlc(name, sup, barcode, date, $("dlc-qty").value.trim());
   gainXP("dlc_add");
   ["dlc-prod", "dlc-sup", "dlc-qty", "dlc-barcode"].forEach((i) => ($(i).value = ""));
   try {
@@ -318,34 +318,6 @@ export async function saveEditDlc() {
   toast("✅ DLC modifiée");
 }
 
-/* ── Migration : anciennes entrées DLC -> champ du produit ── */
-
-let migrating = false;
-export async function migrateLegacyDlc() {
-  if (migrating || !app.firebaseMode) return;
-  const legacy = [...SHARED.dlc];
-  if (!legacy.length) return;
-  migrating = true;
-  try {
-    // Regroupe par produit (code-barres, sinon nom normalisé), garde la DLC la plus proche.
-    const groups = new Map();
-    legacy.forEach((d) => {
-      if (!d.name || !d.date) return;
-      const key = (d.barcode || "").trim() || normName(d.name);
-      const g = groups.get(key) || { name: d.name, supplier: d.supplier || "", barcode: (d.barcode || "").trim(), date: d.date, qty: d.qty || "" };
-      if (d.date < g.date) g.date = d.date;
-      if (!g.supplier && d.supplier) g.supplier = d.supplier;
-      if (!g.barcode && d.barcode) g.barcode = (d.barcode || "").trim();
-      groups.set(key, g);
-    });
-    groups.forEach((g) => upsertProductDlc(g.name, g.supplier, g.barcode, g.date, g.qty, ""));
-    // Supprime les anciennes entrées DLC (désormais dans les produits).
-    for (const d of legacy) await fbRemove(sp("dlc/" + d.id));
-  } finally {
-    migrating = false;
-  }
-}
-
 /* ── Bindings ───────────────────────────────────────── */
 
 export function bindDlcEvents() {
@@ -373,4 +345,3 @@ render.dlc = () => {
   updateDlcBadge();
   checkDlcAlerts();
 };
-render.migrateDlc = migrateLegacyDlc;

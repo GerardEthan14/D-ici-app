@@ -170,6 +170,7 @@ function bindAll() {
   bindClick("btn-save-edit-vrac", saveEditVrac);
   bindClick("btn-google-login", loginWithGoogle);
   bindClick("btn-logout", logout);
+  bindClick("btn-pending-logout", logout);
   bindClick("btn-close-levelup", closeLevelUp);
   bindClick("btn-close-mission-done", closeMissionDone);
   bindClick("btn-admin-save", adminSaveProfile);
@@ -267,7 +268,7 @@ function showStoreSelect() {
   if (!screen) return;
   const list = $("store-select-list");
   if (list) {
-    list.innerHTML = STORES.map(
+    list.innerHTML = STORES.filter((s) => s.open).map(
       (s) => `<button class="store-select-btn" data-store-id="${s.id}">${s.name}</button>`
     ).join("");
     list.addEventListener("click", async (e) => {
@@ -282,6 +283,20 @@ function showStoreSelect() {
     });
   }
   screen.classList.add("show");
+}
+
+// Réagit en direct aux changements faits par un admin (accès, rôle, magasin).
+function onOwnProfileChange(data) {
+  const role = app.email === ADMIN_EMAIL ? "admin" : data.role || "pending";
+  const accessChanged = (role === "pending") !== (app.role === "pending");
+  if (accessChanged || (app.storeId && data.store && data.store !== app.storeId)) {
+    location.reload(); // repartir propre
+    return;
+  }
+  if (role !== app.role) {
+    app.role = role;
+    applyRolePermissions();
+  }
 }
 
 /* ── Init ───────────────────────────────────────────── */
@@ -316,11 +331,19 @@ function init() {
       if (!app.username) app.username = fallbackUsername;
 
       // 4) Rôle : préfère Firebase, fallback sur l'email hardcodé admin
-      app.role = (profile && profile.role) || (app.email === ADMIN_EMAIL ? "admin" : "staff");
+      app.role = (profile && profile.role) || "pending";
       // Garde-fou : l'email admin hardcodé est TOUJOURS admin, peu importe Firebase
       if (app.email === ADMIN_EMAIL) app.role = "admin";
 
       applyRolePermissions();
+
+      if (app.role === "pending") {
+        $("pending-email").textContent = app.email;
+        $("pending-screen").classList.add("show");
+        hideLogin();
+        subscribeOwnProfile(user.uid, onOwnProfileChange);
+        return;
+      }
 
       registerRemoteSave(() => saveUserLocalNow(user.uid));
 
@@ -334,19 +357,7 @@ function init() {
       hideLogin();
 
       // 5) Écoute en live les changements de profil (admin promote/demote/move)
-      subscribeOwnProfile(user.uid, (data) => {
-        const newRole = data.role || "staff";
-        const forcedAdmin = app.email === ADMIN_EMAIL;
-        const effectiveRole = forcedAdmin ? "admin" : newRole;
-        if (effectiveRole !== app.role) {
-          app.role = effectiveRole;
-          applyRolePermissions();
-        }
-        if (data.store && data.store !== app.storeId) {
-          // Magasin changé par admin : recharger pour repartir propre
-          location.reload();
-        }
-      });
+      subscribeOwnProfile(user.uid, onOwnProfileChange);
 
       // 6) Si aucun magasin assigné → afficher l'écran de sélection
       if (!app.storeId) {

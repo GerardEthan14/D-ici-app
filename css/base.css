@@ -49,3 +49,6 @@ body.role-student #btn-reset-zone {
 
 /* Boutons inline dans les cards fournisseurs */
 body.role-student .sup-card .icon-btn { display: none !important; }
+
+/* Vider le catalogue : admin uniquement (aussi imposé par database.rules.json) */
+body:not(.role-admin) #btn-delete-all-products { display: none !important; }

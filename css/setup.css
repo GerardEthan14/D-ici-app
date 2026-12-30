@@ -253,3 +253,5 @@
   color: var(--ink1);
   font-weight: 600;
 }
+
+.pending-text { color: rgba(255, 255, 255, 0.75); line-height: 1.5; margin-bottom: 1.25rem; text-align: center; overflow-wrap: anywhere; }
