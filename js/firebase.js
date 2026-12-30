@@ -8,6 +8,7 @@ import {
   remove,
   push,
   update,
+  runTransaction,
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
 import {
   getAuth,
@@ -44,6 +45,35 @@ export function setSyncStatus(state, label) {
   if (lbl) lbl.textContent = label;
 }
 
+/* ── État de connexion et écritures en attente ──────── */
+
+let connected = false;
+let everConnected = false;
+let pendingWrites = 0;
+
+function renderSync() {
+  if (!app.firebaseMode) return;
+  if (!everConnected) setSyncStatus("connecting", "Connexion…");
+  else if (!connected) setSyncStatus("offline", "Hors ligne" + (pendingWrites ? ` · ${pendingWrites} en attente` : ""));
+  else if (pendingWrites) setSyncStatus("connecting", "Envoi…");
+  else setSyncStatus("connected", "Synchronisé");
+}
+
+// Hors ligne, Firebase ne termine une écriture qu'au retour du réseau : on la suit sans bloquer l'écran.
+function track(write) {
+  pendingWrites++;
+  renderSync();
+  write
+    .catch((e) => {
+      console.error("Écriture refusée", e);
+      toast("⚠️ Enregistrement refusé — droits insuffisants ?");
+    })
+    .finally(() => {
+      pendingWrites--;
+      renderSync();
+    });
+}
+
 /* ── Init ───────────────────────────────────────────── */
 
 export function initFirebase() {
@@ -52,6 +82,15 @@ export function initFirebase() {
   app.auth = getAuth(fbApp);
   _provider = new GoogleAuthProvider();
   setPersistence(app.auth, browserLocalPersistence).catch(() => {});
+  onValue(ref(app.db, ".info/connected"), (snap) => {
+    connected = snap.val() === true;
+    everConnected ||= connected;
+    renderSync();
+  });
+  // shortcut: les écritures en attente ne survivent pas à la fermeture de l'app ; file persistante si ça arrive en vrai.
+  window.addEventListener("beforeunload", (e) => {
+    if (pendingWrites) e.preventDefault();
+  });
 }
 
 export function observeAuth(callback) {
@@ -72,7 +111,7 @@ export async function signOutUser() {
 export function startSync(storeId) {
   app.storeId = storeId;
   app.firebaseMode = true;
-  setSyncStatus("connecting", "Connexion…");
+  renderSync();
   subscribeAll();
 }
 
@@ -80,19 +119,31 @@ export function startSync(storeId) {
 
 export async function fbSet(path, data) {
   if (!app.db) return;
-  await set(ref(app.db, path), data);
+  track(set(ref(app.db, path), data));
+}
+
+// Ne modifie que les champs fournis (les autres gardent la valeur du serveur).
+export async function fbUpdate(path, patch) {
+  if (!app.db) return;
+  track(update(ref(app.db, path), patch));
+}
+
+// Relit la valeur du serveur avant d'écrire : deux modifications simultanées se cumulent.
+export async function fbTransaction(path, fn) {
+  if (!app.db) return;
+  track(runTransaction(ref(app.db, path), fn));
 }
 
 export async function fbPush(path, data) {
   if (!app.db) return null;
   const r = push(ref(app.db, path));
-  await set(r, { ...data, _by: app.username, _at: Date.now() });
+  track(set(r, { ...data, _by: app.username, _at: Date.now() }));
   return r.key;
 }
 
 export async function fbRemove(path) {
   if (!app.db) return;
-  await remove(ref(app.db, path));
+  track(remove(ref(app.db, path)));
 }
 
 /* ── Local / Firebase abstraction (store-prefixed) ──── */
@@ -125,6 +176,10 @@ export async function fbUpdateOrLocal(collection, id, data) {
   }
 }
 
+// Résolue au 1er chargement du catalogue : chercher un produit avant créerait des doublons.
+let markProductsReady;
+export const productsReady = new Promise((r) => (markProductsReady = r));
+
 /* ── Subscriptions ──────────────────────────────────── */
 
 const STORE_COLLECTIONS = ["dlc", "suppliers", "reserve", "vrac", "rayons", "stockItems", "rayonChecks", "invCounts", "reassort"];
@@ -153,7 +208,7 @@ function subscribeAll() {
       render[path]?.();
       if (path === "reserve" || path === "invCounts") render.zones?.();
       if (path === "invCounts") render.reserve?.();
-      if (path === "dlc") { render.migrateDlc?.(); render.infoProducts?.(); setSyncStatus("connected", "Synchronisé"); }
+      if (path === "dlc") render.infoProducts?.();
       if (path === "suppliers") render.infoProducts?.();
     });
     _unsubscribers.push(unsub);
@@ -163,6 +218,7 @@ function subscribeAll() {
   const unsubProducts = onValue(ref(app.db, "products"), (snap) => {
     const val = snap.val();
     SHARED.products = val ? Object.entries(val).map(([id, v]) => ({ ...v, id })) : [];
+    markProductsReady();
     render.products?.();
     render.zones?.();
     render.infoProducts?.();
@@ -249,7 +305,7 @@ export async function switchStore(storeId) {
   unsubscribeAll();
   app.storeId = storeId;
   app.firebaseMode = true;
-  setSyncStatus("connecting", "Connexion…");
+  renderSync();
   await fbSet(`users/${app.uid}/store`, storeId);
   subscribeAll();
 }
@@ -333,6 +389,15 @@ export function subscribeOwnProfile(uid, onChange) {
     if (!data) return;
     onChange(data);
   });
+}
+
+/* ── Inventaires archivés (lus à la demande) ─────────── */
+
+export async function loadInvArchives() {
+  const snap = await get(ref(app.db, sp("invArchive")));
+  return Object.entries(snap.val() || {})
+    .map(([id, a]) => ({ ...a, id, counts: Object.values(a.counts || {}) }))
+    .sort((a, b) => b.closedAt - a.closedAt);
 }
 
 /* ── Admin : lire tous les users ───────────────────── */

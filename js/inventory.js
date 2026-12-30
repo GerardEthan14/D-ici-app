@@ -6,6 +6,8 @@ import {
   fbUpdateOrLocal,
   fbSet,
   fbRemove,
+  fbUpdate,
+  loadInvArchives,
   sp,
 } from "./firebase.js";
 import { closeModal, openModal } from "./modals.js";
@@ -16,6 +18,7 @@ import { render } from "./bus.js";
 const UNITS = ["pièce", "caisse", "colis", "kg", "palette"];
 
 let mapOpen = false;
+let archives = null; // null = pas encore demandées
 
 /* ── État de la campagne ────────────────────────────── */
 
@@ -37,12 +40,27 @@ export async function startInventory() {
 }
 
 export async function closeInventory() {
-  if (!confirm("Clôturer l'inventaire ? Pense à exporter la liste avant. Les comptages seront effacés.")) return;
-  // Efface comptages + zones comptées + méta
-  for (const c of [...SHARED.invCounts]) await fbRemoveOrLocal("invCounts", c.id);
-  await fbRemove(sp("invZones"));
-  await fbRemove(sp("invMeta"));
-  toast("✅ Inventaire clôturé");
+  const counts = SHARED.invCounts;
+  if (!confirm(`Clôturer l'inventaire ? Les ${counts.length} ligne(s) seront archivées (consultables dans « Anciens inventaires »).`)) return;
+  const closedAt = Date.now();
+  // Une seule écriture : soit tout est archivé puis vidé, soit rien ne bouge.
+  await fbUpdate(`stores/${app.storeId}`, {
+    ...(counts.length && {
+      [`invArchive/${closedAt}`]: {
+        ...SHARED.invMeta,
+        closedAt,
+        closedBy: app.username || "?",
+        zones: SHARED.invZones,
+        counts: Object.fromEntries(counts.map((c) => [c.id, c])),
+      },
+    }),
+    invCounts: null,
+    invZones: null,
+    invMeta: null,
+  });
+  archives = null;
+  renderInventory();
+  toast("✅ Inventaire clôturé et archivé");
 }
 
 /* ── Zones comptées (post-it numériques) ────────────── */
@@ -98,12 +116,39 @@ function fillLocDatalist() {
   if (dl) dl.innerHTML = allLocations().map((l) => `<option value="${esc(l)}"></option>`).join("");
 }
 
-// Enregistre (rétroactivement) tous les produits de l'inventaire au catalogue
-// pour pouvoir les réutiliser (rayons, DLC, réserve…). Idempotent.
-function syncInvToCatalog() {
-  SHARED.invCounts.forEach((c) => {
-    if (c.name) saveProductToCatalog(c.name, "", c.barcode || "", { emplacementStock: c.location });
-  });
+/* ── Inventaires archivés ───────────────────────────── */
+
+const frDate = (t) => (t ? new Date(t).toLocaleDateString("fr-FR") : "?");
+
+function archivesHtml() {
+  if (!archives) return `<button class="btn btn-ghost btn-full" data-action="inv-archives">📚 Anciens inventaires</button>`;
+  if (!archives.length) return `<div class="empty-state"><p>Aucun inventaire archivé.</p></div>`;
+  return archives
+    .map(
+      (a) => `<details class="card inv-archive">
+      <summary>📚 ${frDate(a.startedAt)} → ${frDate(a.closedAt)} · ${a.counts.length} ligne${a.counts.length > 1 ? "s" : ""}</summary>
+      <button class="btn btn-ghost btn-full" data-action="inv-archive-csv" data-id="${esc(a.id)}">⬇️ Export CSV</button>
+      ${[...a.counts]
+        .sort((x, y) => (x.location || "").localeCompare(y.location || ""))
+        .map(
+          (c) => `<div class="inv-row">
+          <div class="inv-row-body"><div class="inv-row-name">${esc(c.name)}</div><div class="inv-row-meta">📍 ${esc(c.location)}${c.barcode ? ` · 🔖 ${esc(c.barcode)}` : ""}</div></div>
+          <div class="inv-row-qty">${esc(c.qty)} ${esc(c.unit || "")}</div>
+        </div>`
+        )
+        .join("")}
+    </details>`
+    )
+    .join("");
+}
+
+async function showArchives() {
+  try {
+    archives = await loadInvArchives();
+  } catch {
+    toast("⚠️ Archives indisponibles (réseau ou droits)");
+  }
+  renderInventory();
 }
 
 /* ── Rendu principal ────────────────────────────────── */
@@ -118,7 +163,7 @@ export function renderInventory() {
       <div class="inv-start-title">Aucun inventaire en cours</div>
       <div class="inv-start-sub">Démarre une campagne pour précompter le stock emplacement par emplacement, marquer ce qui est fait, et exporter la liste.</div>
       <button class="btn btn-primary" data-action="inv-start">Démarrer un inventaire</button>
-    </div>`;
+    </div>${archivesHtml()}`;
     return;
   }
 
@@ -126,9 +171,6 @@ export function renderInventory() {
   const counts = SHARED.invCounts;
   const counted = countedZoneIds();
   const started = meta.startedAt ? new Date(meta.startedAt).toLocaleDateString("fr-FR") : "";
-
-  // Assure que les produits comptés sont bien dans le catalogue (réutilisables).
-  syncInvToCatalog();
 
   // Regroupe les lignes par emplacement
   const groups = {};
@@ -190,6 +232,8 @@ export function renderInventory() {
     <button class="btn btn-ghost" data-action="inv-print">🖨️ Imprimer</button>
     <button class="btn btn-danger-ghost" data-action="inv-close">Clôturer</button>
   </div>`;
+
+  html += archivesHtml();
 
   // Boutons flottants (toujours accessibles sans scroller)
   html += `<div class="inv-fab-bar">
@@ -373,9 +417,9 @@ function csvEscape(v) {
   return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-export function exportCsv() {
+export function exportCsv(counts = SHARED.invCounts, filename = "inventaire.csv") {
   const rows = [["Emplacement", "Produit", "Quantité", "Unité", "Code-barres", "Par"]];
-  SHARED.invCounts.forEach((c) =>
+  counts.forEach((c) =>
     rows.push([c.location || "", c.name || "", c.qty || "", c.unit || "", c.barcode || "", c._by || ""])
   );
   const csv = "﻿" + rows.map((r) => r.map(csvEscape).join(";")).join("\n");
@@ -383,7 +427,7 @@ export function exportCsv() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "inventaire.csv";
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
   toast("⬇️ Export CSV généré");
@@ -551,6 +595,12 @@ export function bindInventoryEvents() {
       case "inv-edit": openEditCount(btn.dataset.id); break;
       case "inv-del": deleteCount(btn.dataset.id); break;
       case "inv-csv": exportCsv(); break;
+      case "inv-archives": showArchives(); break;
+      case "inv-archive-csv": {
+        const a = archives.find((x) => x.id === btn.dataset.id);
+        exportCsv(a.counts, `inventaire-${new Date(a.closedAt).toISOString().slice(0, 10)}.csv`);
+        break;
+      }
       case "inv-print": openPrintDialog(); break;
       case "inv-close": closeInventory(); break;
       case "inv-togglemap":

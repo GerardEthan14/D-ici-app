@@ -1,11 +1,11 @@
 import { $, esc, toast } from "./utils.js";
 import { SHARED, app, isAdmin } from "./state.js";
-import { fbSet, fbRemove, sp, loadAllUsers, saveUserStore, setUserRole } from "./firebase.js";
+import { fbSet, fbUpdate, fbRemove, sp, loadAllUsers, saveUserStore, setUserRole } from "./firebase.js";
 import { getLevel } from "./rpg.js";
 import { ADMIN_EMAIL, STORES, ROLE_LABELS, CATEGORIES } from "./config.js";
 import { closeModal, openModal } from "./modals.js";
 import { getZoneConfig, getZoneData } from "./reserve.js";
-import { productDlcs } from "./productCatalog.js";
+import { productDlcs, mergeProductDlcs } from "./productCatalog.js";
 import { render } from "./bus.js";
 
 /* ── Helpers ────────────────────────────────────────── */
@@ -51,16 +51,16 @@ export function renderStoreSwitcher() {
   const el = $("store-switcher");
   if (!el) return;
   const cur = storeName(app.storeId);
+  const others = STORES.filter((s) => s.open && s.id !== app.storeId);
   el.innerHTML = `
     <div class="store-current">Magasin actuel : <strong>${esc(cur)}</strong></div>
-    <select id="store-select" class="input-field">
-      ${STORES.map((s) => `<option value="${s.id}"${s.id === app.storeId ? " selected" : ""}>${esc(s.name)}</option>`).join("")}
+    ${others.length ? `<select id="store-select" class="input-field">
+      ${others.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}
     </select>
-    <button class="btn-secondary" id="btn-change-store">Changer de magasin</button>
+    <button class="btn btn-ghost btn-full" id="btn-change-store">Changer de magasin</button>` : ""}
   `;
   $("btn-change-store")?.addEventListener("click", async () => {
     const newId = $("store-select").value;
-    if (newId === app.storeId) return;
     if (!confirm(`Changer pour "${storeName(newId)}" ?`)) return;
     const { switchStore } = await import("./firebase.js");
     await switchStore(newId);
@@ -113,18 +113,18 @@ function renderAdminPlayers() {
     el.innerHTML = `<div class="admin-row admin-empty">Aucun utilisateur dans ce magasin</div>`;
     return;
   }
-  // Tri : admin → staff → student, puis par XP
-  const roleOrder = { admin: 0, staff: 1, student: 2 };
+  // Tri : demandes en attente d'abord, puis admin → staff → student, puis par XP
+  const roleOrder = { pending: -1, admin: 0, staff: 1, student: 2 };
   el.innerHTML = filtered
     .sort((a, b) => {
-      const ro = (roleOrder[a[1].role] ?? 9) - (roleOrder[b[1].role] ?? 9);
+      const ro = (roleOrder[a[1].role] ?? -1) - (roleOrder[b[1].role] ?? -1);
       if (ro !== 0) return ro;
       return (b[1].local?.rpg?.xp || 0) - (a[1].local?.rpg?.xp || 0);
     })
     .map(([uid, u]) => {
       const rpg = u.local?.rpg || {};
       const lvl = getLevel(rpg.xp || 0);
-      const role = u.role || "staff";
+      const role = u.role || "pending";
       const isMe = uid === app.uid;
       return `
     <div class="admin-row">
@@ -132,8 +132,10 @@ function renderAdminPlayers() {
       <div class="admin-info">
         <div class="admin-name">${esc(u.username || uid)}${isMe ? ' <span class="leaderboard-me-badge">Moi</span>' : ""}</div>
         <div class="admin-detail">${ROLE_LABELS[role] || role} · Niv. ${lvl.lvl} · ${rpg.xp || 0} XP · ${esc(storeName(u.store))}</div>
+        <div class="admin-detail">✉️ ${esc(u.email || "e-mail inconnu")}</div>
       </div>
       <div class="admin-actions">
+        ${role === "pending" ? `<button class="btn btn-primary btn-sm" data-action="admin-approve" data-uid="${esc(uid)}">Accepter</button>` : ""}
         <button class="icon-btn icon-edit" data-action="admin-edit" data-uid="${esc(uid)}">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
         </button>
@@ -141,6 +143,20 @@ function renderAdminPlayers() {
     </div>`;
     })
     .join("");
+}
+
+async function approveUser(uid) {
+  const u = _allUsers[uid];
+  if (!u || !confirm(`Donner accès à ${u.username || "?"} (${u.email || "e-mail inconnu"}) en tant que Staff ?`)) return;
+  try {
+    await setUserRole(uid, "staff");
+  } catch {
+    toast("⚠️ Validation refusée");
+    return;
+  }
+  u.role = "staff";
+  toast("✅ Accès accordé");
+  renderAdminPlayers();
 }
 
 export function openAdminEdit(uid) {
@@ -161,8 +177,9 @@ export function openAdminEdit(uid) {
   // Rôle (désactivé pour soi-même pour éviter de se démoter par erreur)
   const roleEl = $("admin-edit-role");
   if (roleEl) {
-    const cur = u.role || "staff";
+    const cur = u.role || "pending";
     roleEl.innerHTML = `
+      <option value="pending"${cur === "pending" ? " selected" : ""}>⏳ En attente (aucun accès)</option>
       <option value="admin"${cur === "admin" ? " selected" : ""}>🛡️ Admin</option>
       <option value="staff"${cur === "staff" ? " selected" : ""}>👷 Staff</option>
       <option value="student"${cur === "student" ? " selected" : ""}>🎓 Étudiant</option>
@@ -311,9 +328,12 @@ function renderPeDlcRows(dlcs) {
   el.innerHTML = dlcs.length ? dlcs.map((d) => dlcRowHtml(d.date, d.qty)).join("") : "";
 }
 
+let openedProduct = null; // fiche telle qu'à l'ouverture, pour n'enregistrer que ce qui a changé
+
 export function openProductSheet(id) {
   const p = SHARED.products.find((x) => x.id === id);
   if (!p) return;
+  openedProduct = p;
   fillProdDatalists();
   const catSel = $("pe-category");
   if (catSel) {
@@ -346,18 +366,16 @@ export function saveProductSheet() {
       qty: (row.querySelector(".pe-dlc-qty")?.value || "").trim(),
     }))
     .filter((d) => d.date);
-  const clean = {
-    ...p,
+  const form = {
     name,
     category: $("pe-category").value,
     supplier: $("pe-sup").value.trim(),
     barcode: $("pe-barcode").value.trim(),
     emplacementStock: $("pe-stock").value.trim(),
-    dlcs,
   };
-  delete clean.dlc;
-  delete clean.dlcQty;
-  fbSet("products/" + id, clean);
+  const patch = Object.fromEntries(Object.entries(form).filter(([k, v]) => v !== (openedProduct[k] || "")));
+  if (Object.keys(patch).length) fbUpdate("products/" + id, patch);
+  mergeProductDlcs(id, productDlcs(openedProduct), dlcs);
   closeModal("modal-edit-product");
   toast("✅ Fiche produit enregistrée");
 }
@@ -374,8 +392,9 @@ export function bindProductSheetEvents() {
 
 export function bindAdminEvents() {
   $("admin-players-list")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-action='admin-edit']");
-    if (btn) openAdminEdit(btn.dataset.uid);
+    const btn = e.target.closest("[data-action]");
+    if (btn?.dataset.action === "admin-edit") openAdminEdit(btn.dataset.uid);
+    else if (btn?.dataset.action === "admin-approve") approveUser(btn.dataset.uid);
   });
   $("admin-store-filter")?.addEventListener("change", renderAdminPlayers);
   $("admin-products-list")?.addEventListener("click", (e) => {

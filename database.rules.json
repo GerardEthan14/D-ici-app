@@ -1,0 +1,46 @@
+{
+  "rules": {
+    "users": {
+      ".read": "auth != null && (auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin')",
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && (auth.uid === $uid || (auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin'))",
+        "role": {
+          ".validate": "(auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin') || newData.val() === data.val() || (!data.exists() && newData.val() === 'pending')"
+        },
+        "email": {
+          ".validate": "(auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin') || newData.val() === data.val() || newData.val() === auth.token.email"
+        },
+        "store": {
+          ".validate": "(auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin') || newData.val() === data.val() || newData.val() === 'dici-champion'"
+        }
+      }
+    },
+    "products": {
+      ".read": "auth != null && ((auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin') || (root.child('users').child(auth.uid).child('role').val() === 'staff' || root.child('users').child(auth.uid).child('role').val() === 'student'))",
+      ".write": "auth != null && (auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin')",
+      "$productId": {
+        ".write": "auth != null && root.child('users').child(auth.uid).child('role').val() === 'staff' && root.child('users').child(auth.uid).child('store').val() === 'dici-champion'"
+      }
+    },
+    "stores": {
+      "$storeId": {
+        ".read": "auth != null && ((auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin') || ((root.child('users').child(auth.uid).child('role').val() === 'staff' || root.child('users').child(auth.uid).child('role').val() === 'student') && root.child('users').child(auth.uid).child('store').val() === $storeId))",
+        "scores": {
+          ".write": "auth != null && ((auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin') || ((root.child('users').child(auth.uid).child('role').val() === 'staff' || root.child('users').child(auth.uid).child('role').val() === 'student') && root.child('users').child(auth.uid).child('store').val() === $storeId))"
+        },
+        "renames": {
+          ".write": "auth != null && ((auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin') || ((root.child('users').child(auth.uid).child('role').val() === 'staff' || root.child('users').child(auth.uid).child('role').val() === 'student') && root.child('users').child(auth.uid).child('store').val() === $storeId))"
+        },
+        "teamTodos": {
+          "$id": {
+            ".write": "auth != null && ((auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin') || (root.child('users').child(auth.uid).child('store').val() === $storeId && (root.child('users').child(auth.uid).child('role').val() === 'staff' || (root.child('users').child(auth.uid).child('role').val() === 'student' && data.exists()))))"
+          }
+        },
+        "$other": {
+          ".write": "auth != null && ((auth.token.email === 'oikedo@gmail.com' && auth.token.email_verified === true || root.child('users').child(auth.uid).child('role').val() === 'admin') || (root.child('users').child(auth.uid).child('role').val() === 'staff' && root.child('users').child(auth.uid).child('store').val() === $storeId))"
+        }
+      }
+    }
+  }
+}

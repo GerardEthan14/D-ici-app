@@ -45,7 +45,7 @@ function currentRoulement() {
   if (!start) return { rayons, needStart: true };
 
   const totalWeeks = rayons.reduce((s, r) => s + rayonWeeks(r), 0);
-  const elapsed = Math.max(0, Math.floor((mondayOf(new Date()) - mondayOf(new Date(start))) / (7 * 86400000)));
+  const elapsed = Math.max(0, Math.round((mondayOf(new Date()) - mondayOf(new Date(start))) / (7 * 86400000)));
   let pos = ((elapsed % totalWeeks) + totalWeeks) % totalWeeks;
 
   let acc = 0, idx = 0, subWeek = 1, w = 1;

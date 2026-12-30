@@ -49,7 +49,7 @@ export const app = {
   uid: "",
   email: "",
   storeId: "",
-  role: "staff", // admin | staff | student
+  role: "staff", // admin | staff | student | pending
   firebaseMode: false,
 };
 

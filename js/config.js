@@ -82,16 +82,18 @@ export const BADGE_CATEGORIES = [
 
 export const ADMIN_EMAIL = "oikedo@gmail.com";
 
-export const DEFAULT_ROLE = "staff"; // role assigné aux nouveaux utilisateurs
-export const ROLES = ["admin", "staff", "student"];
+export const DEFAULT_ROLE = "pending"; // nouveaux utilisateurs : aucun accès tant qu'un admin n'a pas validé
 export const ROLE_LABELS = {
   admin: "🛡️ Admin",
   staff: "👷 Staff",
   student: "🎓 Étudiant",
+  pending: "⏳ En attente",
 };
 
+// shortcut: DLC et emplacements sont sur la fiche produit, commune à tous les magasins ;
+// les séparer par magasin avant de passer un 2e magasin à `open` (et adapter database.rules.json).
 export const STORES = [
-  { id: "dici-champion",     name: "D'ici Champion" },
+  { id: "dici-champion",     name: "D'ici Champion", open: true },
   { id: "dici-naninne",   name: "D'ici Naninne" },
   { id: "dici-wepion",   name: "D'ici Wepion" },
 ];
